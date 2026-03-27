@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>家庭 AI 營養師</title>
+
+  <!-- 0. 魔法防護罩 -->
+  <script>window.process = { env: { NODE_ENV: 'production' } };</script>
+
+  <!-- 1. 引入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- 2. 引入 React 核心 -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  
+  <!-- 3. 引入 Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- 4. 引入圖表套件 Recharts -->
+  <script src="https://unpkg.com/prop-types/prop-types.min.js"></script>
+  <script src="https://unpkg.com/recharts@2.12.0/umd/Recharts.js"></script>
+
+  <!-- 5. 引入 Firebase 模組地圖 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "firebase/app": "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js",
+        "firebase/firestore": "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js"
+      }
+    }
+  </script>
+
+  <style>
+    .custom-scrollbar::-webkit-scrollbar { display: none; }
+    .custom-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    body { background-color: #fddb75; margin: 0; padding: 0; overscroll-behavior: none; }
+    /* AI 分析時的閃爍動畫 */
+    @keyframes pulse-border {
+      0% { border-color: #2b2b2b; }
+      50% { border-color: #ff9e7a; box-shadow: 0 0 15px #ff9e7a; }
+      100% { border-color: #2b2b2b; }
+    }
+    .analyzing-border { animation: pulse-border 1.5s infinite; }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div style="display: flex; flex-direction: column; justify-content: center; align-items: center; height: 100vh; font-family: sans-serif; font-weight: bold; color: #2b2b2b;">
+      <div style="font-size: 40px; margin-bottom: 20px;">🐱</div>
+      <div>營養系統連線中...</div>
+    </div>
+  </div>
+
+  <script type="text/babel" data-type="module">
+    import { initializeApp } from 'firebase/app';
+    import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+    import { getFirestore, collection, onSnapshot, addDoc } from 'firebase/firestore';
+
+    const { useState, useEffect, useMemo } = React;
+    const Recharts = window.Recharts || {};
+    const { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } = Recharts;
+
+    // --- 圖示轉換 ---
+    const Activity = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>;
+    const Utensils = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"></path><path d="M7 2v20"></path><path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"></path></svg>;
+    const CalendarDays = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M8 2v4"></path><path d="M16 2v4"></path><rect width="18" height="18" x="3" y="4" rx="2"></rect><path d="M3 10h18"></path><path d="M8 14h.01"></path><path d="M12 14h.01"></path><path d="M16 14h.01"></path><path d="M8 18h.01"></path><path d="M12 18h.01"></path><path d="M16 18h.01"></path></svg>;
+    const Plus = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>;
+    const Sparkles = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path></svg>;
+    const Check = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M20 6 9 17l-5-5"></path></svg>;
+    const Bell = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg>;
+    const Cloud = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>;
+    const SettingsIcon = ({size=24, strokeWidth=2, className=""}) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" className={className}><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>;
+
+    // --- 雲端與全域設定 ---
+    const isCloudEnabled = typeof __firebase_config !== 'undefined';
+    let db, auth, appId;
+    if (isCloudEnabled) {
+      const firebaseConfig = JSON.parse(__firebase_config);
+      const app = initializeApp(firebaseConfig);
+      auth = getAuth(app);
+      db = getFirestore(app);
+      appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    }
+
+    const FAMILY_MEMBERS = {
+      dad: { id: 'dad', name: '爸爸', age: 40, height: 184, weight: 76, avatar: '👨', targetCalories: 2400, targetProtein: 160, targetFat: 70, targetCarbs: 280, targetSugar: 45 },
+      mom: { id: 'mom', name: '媽媽', age: 38, height: 168, weight: 60, avatar: '👩', targetCalories: 1700, targetProtein: 110, targetFat: 55, targetCarbs: 190, targetSugar: 35 },
+      son: { id: 'son', name: '兒子', age: 10, height: 134, weight: 22, avatar: '👦', targetCalories: 1500, targetProtein: 70, targetFat: 45, targetCarbs: 200, targetSugar: 25 }
+    };
+
+    const formatDate = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+    const generateLast7Days = () => {
+      const days = [];
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        days.push(formatDate(d));
+      }
+      return days;
+    };
+    
+    const LAST_7_DAYS = generateLast7Days();
+    const TODAY_STR = formatDate(new Date());
+    const todayDate = new Date().getDate();
+
+    const BORDER = "border-[2.5px] border-[#2b2b2b]";
+    const TEXT_COLOR = "text-[#2b2b2b]";
+    const BG_YELLOW = "bg-[#fddb75]";
+    const BG_PEACH = "bg-[#ff9e7a]";
+    const BG_MINT = "bg-[#a7d7c5]";
+    const BG_PURPLE = "bg-[#c8b8ea]";
+    const BG_PINK = "bg-[#f4978e]";
+
+    function App() {
+      const [activeTab, setActiveTab] = useState('dashboard');
+      const [currentUser, setCurrentUser] = useState('dad');
+      
+      const [user, setUser] = useState(null);
+      const [allMeals, setAllMeals] = useState([]); 
+      
+      // AI 輸入狀態
+      const [foodNameInput, setFoodNameInput] = useState('');
+      const [isAnalyzing, setIsAnalyzing] = useState(false);
+      const [aiResult, setAiResult] = useState(null);
+      const [foodAmount, setFoodAmount] = useState(1);
+      const [inputError, setInputError] = useState('');
+
+      // 設定狀態
+      const [showSettings, setShowSettings] = useState(false);
+      const [apiKeyInput, setApiKeyInput] = useState(localStorage.getItem('gemini_api_key') || '');
+
+      const member = FAMILY_MEMBERS[currentUser];
+
+      // 1. 初始化 Firebase 認證
+      useEffect(() => {
+        if (!isCloudEnabled) return;
+        const initAuth = async () => {
+          try {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+              await signInAnonymously(auth);
+            }
+          } catch (e) {
+            console.error("Auth Error", e);
+          }
+        };
+        initAuth();
+        const unsubscribe = onAuthStateChanged(auth, setUser);
+        return () => unsubscribe();
+      }, []);
+
+      // 2. 監聽雲端資料
+      useEffect(() => {
+        if (!user || !isCloudEnabled) return;
+        const mealsRef = collection(db, 'artifacts', appId, 'public', 'data', 'familyMeals');
+        const unsubscribe = onSnapshot(mealsRef, (snapshot) => {
+          const fetchedMeals = [];
+          snapshot.forEach(doc => {
+            fetchedMeals.push({ id: doc.id, ...doc.data() });
+          });
+          setAllMeals(fetchedMeals);
+        }, (error) => {
+          console.error("Firestore sync error:", error);
+        });
+        return () => unsubscribe();
+      }, [user]);
+
+      // --- 資料運算 ---
+      const todayRecords = useMemo(() => {
+        return allMeals.filter(m => m.memberId === currentUser && m.date === TODAY_STR);
+      }, [allMeals, currentUser]);
+
+      const todayNutrition = useMemo(() => {
+        return todayRecords.reduce((acc, record) => {
+          const amt = record.amount;
+          return {
+            calories: acc.calories + (record.calories * amt),
+            protein: acc.protein + (record.protein * amt),
+            fat: acc.fat + (record.fat * amt),
+            carbs: acc.carbs + (record.carbs * amt),
+            sugar: acc.sugar + (record.sugar * amt),
+          };
+        }, { calories: 0, protein: 0, fat: 0, carbs: 0, sugar: 0 });
+      }, [todayRecords]);
+
+      const historyData = useMemo(() => {
+        return LAST_7_DAYS.map(dateStr => {
+           const dayMeals = allMeals.filter(m => m.memberId === currentUser && m.date === dateStr);
+           const total = dayMeals.reduce((acc, m) => {
+               acc.calories += m.calories * m.amount;
+               acc.protein += m.protein * m.amount;
+               acc.fat += m.fat * m.amount;
+               acc.carbs += m.carbs * m.amount;
+               acc.sugar += m.sugar * m.amount;
+               return acc;
+           }, { calories: 0, protein: 0, fat: 0, carbs: 0, sugar: 0 });
+           return { date: dateStr, ...total, target: FAMILY_MEMBERS[currentUser].targetCalories };
+        });
+      }, [allMeals, currentUser]);
+
+      // --- AI 營養分析 API ---
+      const handleAnalyzeWithAI = async () => {
+        if (!foodNameInput.trim()) {
+          setInputError('請先輸入食物名稱喔！');
+          return;
+        }
+        setIsAnalyzing(true);
+        setInputError('');
+        setAiResult(null);
+
+        // 清理金鑰前後空格
+        const rawKey = localStorage.getItem('gemini_api_key');
+        const activeApiKey = rawKey ? rawKey.trim() : null;
+        
+        if (!activeApiKey) {
+          setInputError('發佈到外部網站需自備金鑰！請點擊左上角 ⚙️ 設定您的 Gemini API 金鑰。');
+          setIsAnalyzing(false);
+          return;
+        }
+
+        // 嘗試列表：優先嘗試穩定模型，失敗則嘗試替代方案
+        const modelsToTry = ["gemini-1.5-flash", "gemini-1.5-pro", "gemini-1.0-pro"];
+        let success = false;
+        let lastErrorMessage = '';
+        
+        for (const modelName of modelsToTry) {
+          try {
+            // 切換至更穩定的 v1 官方端點
+            const url = `https://generativelanguage.googleapis.com/v1/models/${modelName}:generateContent?key=${activeApiKey}`;
+            const prompt = `你是一位專業營養師。請分析食物 "${foodNameInput.trim()}" 的營養成分（以 1 份或常見預設食用量為準）。
+            必須嚴格回傳純 JSON 格式，不要包含任何 Markdown 標記或解釋文字，欄位必須如下：
+            {"calories": 數字, "protein": 數字, "fat": 數字, "carbs": 數字, "sugar": 數字, "servingSize": "字串"}`;
+
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{ parts: [{ text: prompt }] }],
+                    generationConfig: { 
+                      responseMimeType: "application/json",
+                      temperature: 0.1
+                    }
+                })
+            });
+            
+            if (response.status === 403) {
+              lastErrorMessage = '金鑰權限錯誤 (403)！請檢查 API Key 是否正確複製。';
+              break; // 金鑰問題不需嘗試其他模型
+            }
+            if (response.status === 429) {
+              lastErrorMessage = '分析次數太頻繁 (429)！請稍等一分鐘後再試。';
+              break; 
+            }
+            if (!response.ok) {
+              console.warn(`Model ${modelName} 失敗，狀態碼: ${response.status}`);
+              continue; // 嘗試下一個模型
+            }
+            
+            const data = await response.json();
+            let text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+            
+            if (text) {
+                // 清洗 JSON
+                text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
+                const result = JSON.parse(text);
+                setAiResult(result);
+                success = true;
+                break; 
+            }
+          } catch (error) {
+            console.error(`Model ${modelName} 連線錯誤:`, error);
+            lastErrorMessage = `連線錯誤: ${error.message}`;
+          }
+        }
+
+        if (!success) {
+          setInputError(lastErrorMessage || 'AI 分析失敗。請檢查網路連線，或稍後換個名稱再試。');
+        }
+        setIsAnalyzing(false);
+      };
+
+      const handleSaveRecord = async () => {
+        if (!aiResult) return;
+        const mealData = {
+          memberId: currentUser,
+          foodName: foodNameInput.trim(),
+          calories: Number(aiResult.calories) || 0,
+          protein: Number(aiResult.protein) || 0,
+          fat: Number(aiResult.fat) || 0,
+          carbs: Number(aiResult.carbs) || 0,
+          sugar: Number(aiResult.sugar) || 0,
+          servingSize: aiResult.servingSize,
+          amount: Number(foodAmount),
+          date: TODAY_STR,
+          time: new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' }),
+          createdAt: Date.now()
+        };
+
+        try {
+          if (isCloudEnabled && user) {
+            const mealsRef = collection(db, 'artifacts', appId, 'public', 'data', 'familyMeals');
+            await addDoc(mealsRef, mealData);
+          } else {
+            setAllMeals(prev => [...prev, { id: Date.now().toString(), ...mealData }]);
+          }
+          setActiveTab('dashboard');
+          setFoodNameInput('');
+          setAiResult(null);
+          setFoodAmount(1);
+        } catch (error) {
+          setInputError('儲存失敗，請檢查網路。');
+        }
+      };
+
+      const generateAIAdvice = () => {
+        if (todayRecords.length === 0) return { msg: '尚未紀錄。' };
+        const { calories, sugar } = todayNutrition;
+        const { targetCalories, targetSugar } = member;
+        if (sugar > targetSugar) return { status: 'warning', msg: '糖分超標！請避免含糖飲料。' };
+        if (calories > targetCalories) return { status: 'warning', msg: '熱量超標了喔！' };
+        return { status: 'good', msg: '目前控制得宜，請保持。' };
+      };
+      const aiAdvice = generateAIAdvice();
+
+      const DonutChart = ({ percentage }) => {
+        const strokeDasharray = 2 * Math.PI * 14;
+        const strokeDashoffset = strokeDasharray - (strokeDasharray * Math.min(percentage, 100)) / 100;
+        return (
+          <div className="relative w-12 h-12 flex items-center justify-center">
+            <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
+              <circle cx="18" cy="18" r="14" fill="transparent" stroke="#2b2b2b" strokeWidth="3" opacity="0.1" />
+              <circle cx="18" cy="18" r="14" fill="transparent" stroke="#2b2b2b" strokeWidth="4" strokeDasharray={strokeDasharray} strokeDashoffset={strokeDashoffset} strokeLinecap="round" />
+              <circle cx="18" cy="18" r="14" fill="transparent" stroke="white" strokeWidth="2.5" strokeDasharray={strokeDasharray} strokeDashoffset={strokeDashoffset} strokeLinecap="round" />
+            </svg>
+          </div>
+        );
+      };
+
+      const MetricCard = ({ title, current, target, unit, bgColor }) => {
+        const percentage = target > 0 ? (current / target) * 100 : 0;
+        return (
+          <div className={`${bgColor} ${BORDER} rounded-[28px] p-4 flex flex-col justify-between h-28 relative overflow-hidden shadow-[2px_2px_0_0_rgba(43,43,43,1)]`}>
+            <div className="flex justify-between items-start">
+              <div>
+                <div className="text-2xl font-black">{Math.round(percentage)}%</div>
+                <div className="text-[10px] font-bold opacity-80 mt-1 uppercase">{title}</div>
+              </div>
+              <DonutChart percentage={percentage} />
+            </div>
+            <div className="text-[10px] font-bold opacity-70">{current.toFixed(1)}/{target}{unit}</div>
+          </div>
+        );
+      };
+
+      return (
+        <div className={`min-h-screen ${activeTab === 'dashboard' ? BG_YELLOW : BG_PEACH} font-sans flex justify-center transition-colors duration-500`}>
+          <div className={`w-full max-w-md ${activeTab === 'dashboard' ? BG_YELLOW : 'bg-[#fff5f2]'} min-h-screen relative flex flex-col shadow-2xl`}>
+            
+            {showSettings && (
+              <div className="absolute inset-0 bg-[#2b2b2b]/80 z-50 flex items-center justify-center p-6 animate-in fade-in">
+                <div className={`bg-white ${BORDER} rounded-[32px] p-6 w-full shadow-[4px_4px_0_0_#fddb75]`}>
+                  <h2 className="font-black text-lg mb-2">⚙️ 系統設定</h2>
+                  <p className="text-[10px] font-bold text-gray-500 mb-4 leading-relaxed">請確認 API 金鑰為最新申請，且複製時沒有包含多餘空格：</p>
+                  <input type="password" value={apiKeyInput} onChange={e => setApiKeyInput(e.target.value)} className={`w-full ${BORDER} rounded-xl p-3 mb-6 text-sm font-bold bg-[#fff5f2] focus:outline-none`} placeholder="貼上 AIzaSy 開頭的金鑰..." />
+                  <div className="flex gap-3">
+                    <button onClick={() => setShowSettings(false)} className={`flex-1 bg-gray-100 ${BORDER} py-3 rounded-xl font-black text-sm active:translate-y-1 transition-all`}>取消</button>
+                    <button onClick={() => { localStorage.setItem('gemini_api_key', apiKeyInput); setShowSettings(false); setInputError(''); }} className={`flex-1 bg-[#2b2b2b] text-white ${BORDER} py-3 rounded-xl font-black text-sm shadow-[2px_2px_0_0_#fddb75]`}>儲存</button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className={`${activeTab === 'dashboard' ? BG_YELLOW : BG_PEACH} pt-10 pb-6 px-6 z-10 transition-colors duration-500 ${activeTab !== 'dashboard' ? `rounded-b-[40px] ${BORDER} shadow-[0_4px_0_0_rgba(43,43,43,1)]` : ''}`}>
+              <div className="flex justify-between items-center mb-6">
+                 <button onClick={() => setShowSettings(true)} className={`w-8 h-8 flex items-center justify-center bg-white ${BORDER} rounded-full active:scale-95 shadow-[2px_2px_0_0_rgba(43,43,43,1)]`}><SettingsIcon size={16}/></button>
+                 <h1 className="text-xs font-black tracking-widest uppercase">{activeTab}</h1>
+                 <div className={`flex items-center gap-1 text-[8px] font-bold px-2 py-1 rounded-full ${BORDER} ${user ? 'bg-[#a7d7c5]' : 'bg-gray-300'}`}><Cloud size={10}/> {user ? 'SYNCED' : 'OFFLINE'}</div>
+              </div>
+              <div className="flex justify-between items-center mb-8 px-2">
+                {['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map((day, i) => (
+                  <div key={day} className="flex flex-col items-center gap-1">
+                    <span className="text-[10px] font-bold opacity-60">{day}</span>
+                    {i === 3 ? (<div className="w-8 h-10 bg-[#2b2b2b] rounded-full flex items-center justify-center text-white font-black text-sm">{todayDate}</div>) : (<span className="font-bold text-sm">{todayDate - 3 + i}</span>)}
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-center gap-3">
+                {Object.values(FAMILY_MEMBERS).map(m => (
+                  <button key={m.id} onClick={() => setCurrentUser(m.id)} className={`flex items-center gap-2 px-4 py-2 rounded-full transition-all ${BORDER} ${currentUser === m.id ? 'bg-white shadow-[2px_2px_0_0_#2b2b2b] scale-105' : 'opacity-60'}`}>
+                    <span className="text-xl">{m.avatar}</span>
+                    {currentUser === m.id && <span className="text-xs font-black">{m.name}</span>}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-6 pt-4 pb-32 custom-scrollbar">
+              {activeTab === 'dashboard' && (
+                <div className="space-y-4 animate-in fade-in duration-300">
+                  <div className={`bg-white ${BORDER} rounded-[32px] p-5 shadow-[4px_4px_0_0_rgba(43,43,43,1)] flex items-center justify-between`}>
+                    <div className="flex items-center gap-4">
+                      <div className={`w-12 h-12 ${BG_MINT} ${BORDER} rounded-2xl flex items-center justify-center text-2xl`}>🐱</div>
+                      <div>
+                        <div className="text-[10px] font-black flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span> LIVE</div>
+                        <div className="font-bold text-sm">貓醫生在看喔...</div>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-2xl font-black">{todayNutrition.calories.toFixed(0)}</div>
+                      <div className="text-[10px] font-bold opacity-60">/ {member.targetCalories} kcal</div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <MetricCard title="Protein" current={todayNutrition.protein} target={member.targetProtein} unit="g" bgColor={BG_PEACH} />
+                    <MetricCard title="Carbs" current={todayNutrition.carbs} target={member.targetCarbs} unit="g" bgColor={BG_MINT} />
+                    <MetricCard title="Fat" current={todayNutrition.fat} target={member.targetFat} unit="g" bgColor={BG_PURPLE} />
+                    <MetricCard title="Sugar" current={todayNutrition.sugar} target={member.targetSugar} unit="g" bgColor={BG_PINK} />
+                  </div>
+
+                  <div className={`bg-white ${BORDER} rounded-[32px] p-5 shadow-[4px_4px_0_0_rgba(43,43,43,1)]`}>
+                    <h3 className="text-[10px] font-black uppercase tracking-widest mb-2 flex items-center justify-between">INSIGHTS <Bell size={12}/></h3>
+                    <p className="text-sm font-bold leading-relaxed">{aiAdvice.msg}</p>
+                  </div>
+
+                  <div className={`bg-[#fff5f2] ${BORDER} rounded-[32px] p-6 shadow-[4px_4px_0_0_rgba(43,43,43,1)] relative mt-4`}>
+                    <h3 className="text-[10px] font-black uppercase mb-4">Daily Meals List</h3>
+                    {todayRecords.length === 0 ? (<div className="text-center text-gray-400 font-bold text-xs py-4">尚未紀錄餐點。</div>) : (
+                      <div className="space-y-2">
+                        {todayRecords.sort((a,b) => b.createdAt - a.createdAt).map(record => (
+                          <div key={record.id} className={`flex items-center justify-between bg-white ${BORDER} p-3 rounded-2xl relative overflow-hidden shadow-[1px_1px_0_0_#2b2b2b]`}>
+                            <div className={`absolute left-0 top-0 bottom-0 w-1 ${BG_MINT} border-r-[2px] border-[#2b2b2b]`}></div>
+                            <div className="pl-2">
+                              <div className="font-black text-xs">{record.foodName} <span className="opacity-40">x{record.amount}</span></div>
+                              <div className="text-[8px] font-bold opacity-40">{record.time}</div>
+                            </div>
+                            <div className="text-right">
+                              <div className="font-black text-sm">{Math.round(record.calories * record.amount)} <span className="text-[8px]">kcal</span></div>
+                              {record.sugar > 0 && <div className="text-[8px] font-bold text-pink-500">🍬 {Math.round(record.sugar * record.amount)}g</div>}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'log' && (
+                <div className="space-y-4 animate-in fade-in duration-300">
+                  <div className={`bg-[#fddb75] ${BORDER} rounded-[32px] p-6 shadow-[4px_4px_0_0_rgba(43,43,43,1)] mt-4`}>
+                    <h3 className="font-black text-sm uppercase mb-4 flex items-center gap-2"><Sparkles size={18}/> AI Add Meal</h3>
+                    {inputError && <div className="bg-white text-red-600 font-bold text-[10px] p-3 rounded-xl mb-4 border-[2px] border-red-500">⚠️ {inputError}</div>}
+                    <div className="space-y-3 mb-4">
+                      <input type="text" placeholder="吃什麼？(如: 黑咖啡)" className={`w-full ${BORDER} ${isAnalyzing ? 'analyzing-border bg-gray-100' : 'bg-white'} rounded-2xl p-4 focus:outline-none font-bold text-sm`} value={foodNameInput} onChange={(e) => setFoodNameInput(e.target.value)} disabled={isAnalyzing} />
+                      {!aiResult && (
+                        <button onClick={handleAnalyzeWithAI} disabled={isAnalyzing} className={`w-full bg-[#ff9e7a] ${BORDER} font-black py-4 rounded-2xl shadow-[2px_2px_0_0_#2b2b2b] active:translate-y-1 transition-all`}>
+                          {isAnalyzing ? "AI 分析中..." : "請 AI 幫我算營養"}
+                        </button>
+                      )}
+                    </div>
+                    {aiResult && (
+                      <div className="animate-in slide-in-from-top-4 mt-6 pt-4 border-t-2 border-[#2b2b2b]/10">
+                        <div className="grid grid-cols-2 gap-2 mb-4">
+                          <div className={`bg-white ${BORDER} rounded-xl p-2 text-center`}>
+                            <div className="text-[8px] font-bold opacity-40">CALORIES</div>
+                            <div className="font-black">{(aiResult.calories * foodAmount).toFixed(0)}</div>
+                          </div>
+                          <div className={`bg-pink-100 ${BORDER} rounded-xl p-2 text-center`}>
+                            <div className="text-[8px] font-bold text-pink-700">SUGAR</div>
+                            <div className="font-black text-pink-700">{(aiResult.sugar * foodAmount).toFixed(1)}g</div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-4 bg-white ${BORDER} p-3 rounded-2xl mb-6">
+                          <span className="text-[10px] font-black w-14">PORTION</span>
+                          <input type="range" min="0.5" max="5" step="0.5" value={foodAmount} onChange={(e) => setFoodAmount(e.target.value)} className="flex-1 accent-[#2b2b2b]" />
+                          <span className="font-black">{foodAmount}</span>
+                        </div>
+                        <div className="flex gap-2">
+                           <button onClick={() => { setAiResult(null); setFoodNameInput(''); }} className={`w-1/3 bg-white ${BORDER} font-black py-3 rounded-xl shadow-[2px_2px_0_0_#2b2b2b]`}>重填</button>
+                           <button onClick={handleSaveRecord} className={`w-2/3 bg-[#2b2b2b] text-white ${BORDER} font-black py-3 rounded-xl shadow-[2px_2px_0_0_rgba(255,255,255,0.3)]`}>確認儲存</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'history' && (
+                <div className="space-y-6">
+                  <div className={`bg-white ${BORDER} rounded-[32px] p-5 shadow-[4px_4px_0_0_rgba(43,43,43,1)] h-64`}>
+                    <h3 className="text-[10px] font-black uppercase mb-4">Calories Trend</h3>
+                    <ResponsiveContainer width="100%" height="80%">
+                      <BarChart data={historyData}>
+                        <XAxis dataKey="date" hide />
+                        <YAxis hide />
+                        <Tooltip contentStyle={{borderRadius: '12px', border: '2px solid #2b2b2b', fontSize: '10px'}} />
+                        <Bar dataKey="calories" fill="#ff9e7a" radius={[4, 4, 0, 0]} />
+                        <Line type="monotone" dataKey="target" stroke="#2b2b2b" strokeDasharray="4 4" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="absolute bottom-6 left-6 right-6 z-50">
+              <div className={`${BG_YELLOW} ${BORDER} rounded-full flex justify-between px-8 py-4 shadow-[4px_4px_0_0_rgba(43,43,43,1)]`}>
+                <button onClick={() => setActiveTab('dashboard')} className={activeTab === 'dashboard' ? 'text-[#2b2b2b]' : 'text-[#2b2b2b]/30'}><Activity/></button>
+                <button onClick={() => setActiveTab('log')} className={activeTab === 'log' ? 'text-[#2b2b2b]' : 'text-[#2b2b2b]/30'}><Utensils/></button>
+                <button onClick={() => setActiveTab('history')} className={activeTab === 'history' ? 'text-[#2b2b2b]' : 'text-[#2b2b2b]/30'}><CalendarDays/></button>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      );
+    }
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
